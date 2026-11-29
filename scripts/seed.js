@@ -1,20 +1,94 @@
-require("dotenv").config();
 const bcrypt = require("bcryptjs");
-const { Op } = require("sequelize");
 const db = require("../src/config/database");
 const { Role, User, Category, Product } = require("../src/models");
 const { credentials } = require("../src/validators/input");
+
+const catalog = [
+  {
+    category: "Laptops",
+    description: "Equipos portátiles para estudio y trabajo.",
+    name: "Laptop Volt Air 14",
+    price: "2499.90",
+    details: "Portátil de 14 pulgadas con 16 GB de memoria y SSD de 512 GB.",
+    image: "volt-air.webp",
+  },
+  {
+    category: "Audio",
+    description: "Auriculares para música, llamadas y trabajo.",
+    name: "Audífonos Volt Studio",
+    price: "279.90",
+    details: "Audífonos inalámbricos de diadema con micrófono y carga USB-C.",
+    image: "volt-studio.webp",
+  },
+  {
+    category: "Monitores",
+    description: "Pantallas para el escritorio.",
+    name: "Monitor Volt View 27",
+    price: "899.90",
+    details: "Pantalla IPS de 27 pulgadas con resolución QHD y conexión HDMI.",
+    image: "volt-view.webp",
+  },
+  {
+    category: "Almacenamiento",
+    description: "Unidades externas y almacenamiento portátil.",
+    name: "SSD Volt Go 1 TB",
+    price: "349.90",
+    details: "Unidad de estado sólido portátil de 1 TB con conexión USB-C.",
+    image: "volt-go.webp",
+  },
+];
+
 async function seed() {
- const accounts = [["ADMIN", process.env.SEED_ADMIN_EMAIL, process.env.SEED_ADMIN_PASSWORD], ["CUSTOMER", process.env.SEED_CUSTOMER_EMAIL, process.env.SEED_CUSTOMER_PASSWORD]];
- if (accounts.some(([,email,password]) => !email || !password)) throw new Error("Configura los correos y contraseñas SEED_ADMIN y SEED_CUSTOMER antes de ejecutar el seed");
- const validated = accounts.map(([role,email,password]) => ({ role, ...credentials({ nombre: role, email, password }, true) }));
- if (validated[0].email === validated[1].email) throw new Error("Los usuarios de demostración deben tener correos diferentes");
- await db.transaction(async transaction => {
-  const roles = {}; for (const nombre of ["ADMIN", "CUSTOMER"]) [roles[nombre]] = await Role.findOrCreate({where:{nombre},defaults:{nombre},transaction});
-  const definitions = [["Laptops",["laptop", "notebook"]],["Smartphones",["iphone", "smartphone", "galaxy"]],["Audio",["audifono", "audífono", "auricular", "audio"]],["Accesorios",["teclado", "mouse", "ratón"]],["Monitores",["monitor"]],["Almacenamiento",["ssd", "almacenamiento"]]];
-  for (const [nombre, terms] of definitions) { const [category] = await Category.findOrCreate({where:{nombre},defaults:{nombre},transaction}); for (const term of terms) await Product.update({CategoryId:category.id},{where:{CategoryId:null,nombre:{[Op.like]:`%${term}%`}},transaction}); }
-  for (const account of validated) { const existing = await User.findOne({where:{email:account.email},include:Role,transaction}); if (existing) { if (existing.Role?.nombre !== account.role) throw new Error("Un correo de seed ya existe con otro rol"); continue; } await User.create({nombre:account.nombre,email:account.email,passwordHash:await bcrypt.hash(account.password,12),RoleId:roles[account.role].id},{transaction}); }
- });
- console.log("Datos iniciales preparados");
+  const accounts = ["ADMIN", "CUSTOMER"].map(role => ({
+    role,
+    ...credentials({
+      nombre: role === "ADMIN" ? "Administración Demo" : "Cliente Demo",
+      email: process.env[`SEED_${role}_EMAIL`],
+      password: process.env[`SEED_${role}_PASSWORD`],
+    }, true),
+  }));
+  if (accounts[0].email === accounts[1].email) {
+    throw new Error("Las cuentas de demostración necesitan correos distintos.");
+  }
+
+  await db.transaction(async transaction => {
+    for (const account of accounts) {
+      const [role] = await Role.findOrCreate({ where: { nombre: account.role }, transaction });
+      await Role.findByPk(role.id, { transaction, lock: transaction.LOCK.UPDATE });
+      const existing = await User.findOne({ where: { email: account.email }, transaction });
+      if (existing) {
+        if (existing.RoleId !== role.id) throw new Error("El correo ya está asignado a otro rol.");
+        continue;
+      }
+      await User.create({
+        nombre: account.nombre,
+        email: account.email,
+        RoleId: role.id,
+        passwordHash: await bcrypt.hash(account.password, 12),
+      }, { transaction });
+    }
+
+    for (const item of catalog) {
+      const [category] = await Category.findOrCreate({
+        where: { nombre: item.category },
+        defaults: { descripcion: item.description },
+        transaction,
+      });
+      await Product.findOrCreate({
+        where: { nombre: item.name, CategoryId: category.id },
+        defaults: {
+          precio: item.price,
+          descripcion: item.details,
+          ImageUrl: `/images/products/${item.image}`,
+        },
+        transaction,
+      });
+    }
+  });
+  console.log("Seed completado: ADMIN, CUSTOMER, cuatro categorías y cuatro productos de Volt Andino.");
 }
-seed().catch(e => {console.error("Seed no completado:", e.name, e.message);process.exitCode=1;}).finally(()=>db.close());
+
+seed().catch(error => {
+  console.error("Seed no completado:", error.original?.code || (error.name === "Error" ? error.message : error.name));
+  process.exitCode = 1;
+}).finally(() => db.close());
